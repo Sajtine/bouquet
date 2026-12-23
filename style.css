@@ -1,0 +1,72 @@
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html,
+body {
+  width: 100%;
+  height: 100%;
+  background: #000;
+  color: rgb(225, 225, 230);
+  font-family: Consolas, "JetBrains Mono", "Courier New", "DejaVu Sans Mono", Menlo, monospace;
+  overflow: hidden;
+}
+
+.stage {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 12px;
+}
+
+.frame-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  max-height: calc(100vh - 48px);
+  max-width: 100%;
+}
+
+#canvas {
+  display: block;
+  background: #000;
+  max-height: calc(100vh - 48px);
+  max-width: 100%;
+  width: auto;
+  height: auto;
+  image-rendering: auto;
+}
+
+.progress {
+  position: absolute;
+  top: 0;
+  left: 0;
+  height: 4px;
+  width: 0%;
+  background: rgb(225, 225, 230);
+  transition: width 80ms linear, opacity 250ms ease;
+  pointer-events: none;
+}
+
+.progress.hidden {
+  opacity: 0;
+}
+
+.controls {
+  display: flex;
+  gap: 18px;
+  font-size: 12px;
+  color: rgb(136, 122, 100);
+  user-select: none;
+}
+
+#status {
+  color: rgb(225, 225, 230);
+}
