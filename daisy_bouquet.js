@@ -1,9 +1,12 @@
-(() => {
+(function bouquet() {
   "use strict";
+
+  // This same file also runs inside background workers, which render frames in parallel.
+  const IN_WORKER = typeof document === "undefined";
+  const makeCanvas = () => IN_WORKER ? new OffscreenCanvas(1, 1) : document.createElement("canvas");
 
   // --- Configuration (18 red tulips + 5 stargazer lilies + layered florist wrapper) ---
   const WIDTH = 1080, HEIGHT = 1920;
-  const DEFAULT_SCALE = 0.5; // Use ?scale=1.0 in URL for full 1080x1920
   const FPS = 30;
   const INTRO_SECONDS = 4.0;
   const LOOP_SECONDS = 11.0;
@@ -52,7 +55,7 @@
   const HUD_DIM = "rgb(136, 122, 100)";
 
   const KNOT = [363.0, 968.0, 14.0];
-  // 20 tulips arranged in 3 layered depths (back crown, mid body, front hero cluster)
+  // 18 tulips arranged in 3 layered depths (back crown, mid body, front hero cluster)
   const FLOWERS = [
     // Back halo
     [[360, 445, -42], [0.02, -0.82, 0.57], 92, 0.68],
@@ -2269,16 +2272,16 @@
 
   // --- Painter: Multi-scale Bloom, ASCII Edge Matcher & Compositor ---
   class Painter {
-    constructor(width, height) {
+    constructor(width, height, charScale = 1.0) {
       this.width = width;
       this.height = height;
       this.k = width / WIDTH;
-      this.charSize = Math.max(5, Math.round(CHAR_SIZE * this.k));
+      this.charSize = Math.max(5, Math.round(CHAR_SIZE * charScale * this.k));
       this.fontStr = `${BOLD ? "bold " : ""}${this.charSize}px ${FONT_STACK}`;
       this.hudSize = Math.max(11, Math.round(HUD_SIZE * this.k));
       this.hudFontStr = `${this.hudSize}px ${FONT_STACK}`;
 
-      const probe = document.createElement("canvas").getContext("2d");
+      const probe = makeCanvas().getContext("2d");
       probe.font = this.fontStr;
       this.cellW = Math.max(1, Math.round(probe.measureText("0").width));
       this.cellH = Math.max(1, Math.round(this.charSize * LINE_HEIGHT));
@@ -2293,7 +2296,7 @@
       const sceneH = Math.round((sceneW * this.gridH) / this.gridW);
       this.scene = new Scene(sceneW, sceneH);
 
-      this.canvas = document.createElement("canvas");
+      this.canvas = makeCanvas();
       this.canvas.width = width;
       this.canvas.height = height;
       this.ctx = this.canvas.getContext("2d");
@@ -2310,11 +2313,11 @@
       this.blank = this.chars.indexOf(" ");
       const cw = this.cellW, ch = this.cellH;
       const sw = CELL_SAMPLES[0], sh = CELL_SAMPLES[1];
-      const cellCanvas = document.createElement("canvas");
+      const cellCanvas = makeCanvas();
       cellCanvas.width = cw; cellCanvas.height = ch;
       const cellCtx = cellCanvas.getContext("2d", { willReadFrequently: true });
 
-      const smallCanvas = document.createElement("canvas");
+      const smallCanvas = makeCanvas();
       smallCanvas.width = sw; smallCanvas.height = sh;
       const smallCtx = smallCanvas.getContext("2d", { willReadFrequently: true });
       smallCtx.imageSmoothingEnabled = true;
@@ -2666,11 +2669,33 @@
     }
   }
 
-  // --- Interactive Player & WebM Recorder ---
-  function main() {
+  // --- Responsive Device Tuning ---
+  function getDeviceSettings() {
     const params = new URLSearchParams(location.search);
     const scaleParam = parseFloat(params.get("scale"));
-    const scale = Number.isFinite(scaleParam) ? clamp(scaleParam, 0.2, 2.0) : DEFAULT_SCALE;
+    const fpsParam = parseInt(params.get("fps"), 10);
+
+    const isTouch = matchMedia("(pointer: coarse)").matches;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const displayW = Math.min(window.innerWidth, window.innerHeight * (WIDTH / HEIGHT));
+
+    // Match physical screen pixels without exhausting mobile RAM
+    const lowMem = navigator.deviceMemory && navigator.deviceMemory <= 4;
+    const maxScale = isTouch ? (lowMem ? 0.78 : 0.92) : 1.0;
+    const minScale = isTouch ? 0.65 : 0.72;
+    const autoScale = clamp((displayW * dpr) / WIDTH, minScale, maxScale);
+
+    const scale = Number.isFinite(scaleParam) ? clamp(scaleParam, 0.2, 2.0) : autoScale;
+    const fps = Number.isFinite(fpsParam) ? clamp(fpsParam, 12, 60) : (isTouch ? 24 : FPS);
+    const charScale = displayW < 480 ? 1.18 : 1.0;
+    const maxWorkers = isTouch ? (lowMem ? 2 : 3) : 6;
+
+    return { scale, fps, charScale, isTouch, maxWorkers };
+  }
+
+  // --- Interactive Player & WebM Recorder ---
+  function main() {
+    const { scale, fps, charScale, isTouch, maxWorkers } = getDeviceSettings();
     const width = 2 * Math.round((WIDTH * scale) / 2);
     const height = 2 * Math.round((HEIGHT * scale) / 2);
 
@@ -2681,74 +2706,193 @@
     const progressEl = document.getElementById("progress");
     const statusEl = document.getElementById("status");
 
-    const painter = new Painter(width, height);
-    const total = Math.round((INTRO_SECONDS + LOOP_SECONDS) * FPS);
+    // Safari falls back to huge PNGs for WebP canvas blobs; use crisp JPEG there
+    const supportsWebP = (() => {
+      const probe = document.createElement("canvas");
+      probe.width = probe.height = 1;
+      return probe.toDataURL("image/webp").startsWith("data:image/webp");
+    })();
+    const frameMime = supportsWebP ? "image/webp" : "image/jpeg";
+    const frameQuality = supportsWebP ? 0.96 : 0.92;
+
+    const total = Math.round((INTRO_SECONDS + LOOP_SECONDS) * fps);
     const frames = new Array(total);
+    const readyHint = isTouch ? "Tap: pause · Double-tap: replay" : "Space: pause · R: replay · S: save";
 
     let ready = 0, index = 0, paused = false, playing = false, began = 0;
     let recording = false, recorder = null, recChunks = [], recFrame = 0;
+    let tabHidden = false, lastTap = 0, workerUrl = null, statusTimer = null;
 
-    function encodeFrame(srcCanvas) {
-      return new Promise(resolve => srcCanvas.toBlob(blob => resolve(blob), "image/webp", 0.92));
+    function setStatus(msg) {
+      if (statusTimer) {
+        clearTimeout(statusTimer);
+        statusTimer = null;
+      }
+      statusEl.textContent = msg;
     }
 
-    async function renderNext() {
-      if (ready >= total) return;
-      const rendered = painter.draw(ready / FPS);
-      if (ready === 0) ctx.drawImage(rendered, 0, 0);
-      frames[ready] = await encodeFrame(rendered);
-      ready++;
+    function flashStatus(msg, ms = 1200) {
+      setStatus(msg);
+      statusTimer = setTimeout(() => {
+        statusTimer = null;
+        if (!recording && done === total) {
+          statusEl.textContent = paused ? (isTouch ? "Paused (tap to resume)" : "Paused") : readyHint;
+        }
+      }, ms);
+    }
+
+    function encodeFrame(srcCanvas) {
+      return new Promise(resolve => srcCanvas.toBlob(blob => resolve(blob), frameMime, frameQuality));
+    }
+
+    let done = 0;
+    function store(frame, blob) {
+      frames[frame] = blob;
+      done++;
+      while (ready < total && frames[ready]) ready++;
       if (!began) began = performance.now();
 
-      const pct = Math.floor((100 * ready) / total);
+      const pct = Math.floor((100 * done) / total);
       progressEl.style.width = `${pct}%`;
       if (!playing && ready > 1) {
         const elapsed = (performance.now() - began) / 1000;
-        const left = (elapsed / (ready - 1)) * (total - ready);
-        if (ready === total || (ready > total / 4 && left * 1.3 < ready / FPS)) {
+        const left = (elapsed / Math.max(1, done - 1)) * (total - done);
+        if (ready === total || (ready > total / 4 && left * 1.3 < ready / fps)) {
           playing = true;
           progressEl.classList.add("hidden");
         }
       }
-      if (!recording) {
-        statusEl.textContent = ready === total ? "Ready (S: record WebM)" : `Preparing ${pct}%`;
+      if (done === total && workerUrl) {
+        URL.revokeObjectURL(workerUrl);
+        workerUrl = null;
       }
-      if (ready < total) setTimeout(renderNext, 0);
+      if (!recording && !statusTimer) {
+        statusEl.textContent = done === total ? readyHint : `Preparing ${pct}%`;
+      }
     }
 
-    let lastTick = 0;
+    // Fallback when workers are unavailable: render one frame at a time here.
+    let painter = null;
+    async function renderHere() {
+      if (ready >= total) return;
+      painter = painter || new Painter(width, height, charScale);
+      const frame = ready;
+      const rendered = painter.draw(frame / fps);
+      if (frame === 0) ctx.drawImage(rendered, 0, 0);
+      store(frame, await encodeFrame(rendered));
+      setTimeout(renderHere, 0);
+    }
+
+    function renderInParallel() {
+      const count = Math.min(maxWorkers, (navigator.hardwareConcurrency || 2) - 1);
+      if (count < 2 || typeof Worker === "undefined" || typeof OffscreenCanvas === "undefined") return false;
+      const workers = [];
+      let next = 0, failed = false;
+      const give = worker => {
+        if (next < total) {
+          worker.postMessage({
+            frame: next++,
+            width,
+            height,
+            fps,
+            charScale,
+            frameMime,
+            frameQuality,
+          });
+        } else {
+          worker.terminate();
+        }
+      };
+      const fail = () => {
+        if (failed) return;
+        failed = true;
+        workers.forEach(w => w.terminate());
+        if (workerUrl) {
+          URL.revokeObjectURL(workerUrl);
+          workerUrl = null;
+        }
+        renderHere();
+      };
+      try {
+        workerUrl = URL.createObjectURL(new Blob([`(${bouquet})();`], { type: "text/javascript" }));
+        for (let i = 0; i < count; i++) {
+          const worker = new Worker(workerUrl);
+          worker.onerror = fail;
+          worker.onmessage = async e => {
+            if (failed) return;
+            if (e.data.error) return fail();
+            if (e.data.frame === 0 && !playing) {
+              const bmp = await createImageBitmap(e.data.blob);
+              ctx.drawImage(bmp, 0, 0);
+              bmp.close();
+            }
+            store(e.data.frame, e.data.blob);
+            give(worker);
+          };
+          workers.push(worker);
+          give(worker);
+        }
+      } catch (err) {
+        workers.forEach(w => w.terminate());
+        if (workerUrl) {
+          URL.revokeObjectURL(workerUrl);
+          workerUrl = null;
+        }
+        return false;
+      }
+      return true;
+    }
+
+    let lastTick = 0, decoding = false;
+    const interval = 1000 / fps;
     async function tick(now) {
       requestAnimationFrame(tick);
-      if (!playing || now - lastTick < 1000 / FPS) return;
-      lastTick = now;
+      if (!playing || tabHidden || decoding || now - lastTick < interval - 1) return;
+      lastTick = lastTick && now - lastTick <= interval * 2 ? lastTick + interval : now;
 
-      const shown = Math.min(index, ready - 1);
+      const prevIndex = index;
+      const shown = Math.min(prevIndex, ready - 1);
       if (frames[shown]) {
-        const bmp = await createImageBitmap(frames[shown]);
-        ctx.drawImage(bmp, 0, 0);
-        bmp.close();
+        decoding = true;
+        try {
+          const bmp = await createImageBitmap(frames[shown]);
+          ctx.drawImage(bmp, 0, 0);
+          bmp.close();
+        } finally {
+          decoding = false;
+        }
       }
       if (recording) {
         recFrame++;
-        statusEl.textContent = `Recording ${Math.floor((100 * recFrame) / total)}%`;
+        setStatus(`Recording ${Math.floor((100 * recFrame) / total)}%`);
         if (recFrame >= total) {
           recorder.stop();
           recording = false;
         }
       }
-      if (!paused) index = (shown + 1) % total;
+      if (!paused && index === prevIndex) index = (shown + 1) % total;
     }
 
     function startRecording() {
-      if (recording || ready < total || typeof MediaRecorder === "undefined") return;
+      if (recording || ready < total) return;
+      if (typeof MediaRecorder === "undefined") {
+        flashStatus("Recording not supported in this browser", 2000);
+        return;
+      }
       const mime = MediaRecorder.isTypeSupported("video/webm;codecs=vp9")
         ? "video/webm;codecs=vp9"
-        : "video/webm";
+        : MediaRecorder.isTypeSupported("video/webm")
+          ? "video/webm"
+          : "";
+      if (!mime) {
+        flashStatus("WebM recording not supported here", 2000);
+        return;
+      }
       recChunks = [];
       recFrame = 0;
       index = 0;
       paused = false;
-      recorder = new MediaRecorder(canvas.captureStream(FPS), { mimeType: mime, videoBitsPerSecond: 12_000_000 });
+      recorder = new MediaRecorder(canvas.captureStream(fps), { mimeType: mime, videoBitsPerSecond: 12_000_000 });
       recorder.ondataavailable = e => { if (e.data.size) recChunks.push(e.data); };
       recorder.onstop = () => {
         const url = URL.createObjectURL(new Blob(recChunks, { type: mime }));
@@ -2757,21 +2901,67 @@
         a.download = "tulip_lily_bouquet.webm";
         a.click();
         setTimeout(() => URL.revokeObjectURL(url), 5000);
-        statusEl.textContent = "Saved tulip_lily_bouquet.webm";
+        flashStatus("Saved tulip_lily_bouquet.webm", 2500);
       };
       recording = true;
+      setStatus("Recording 0%");
       recorder.start();
     }
 
-    window.addEventListener("keydown", e => {
-      if (e.code === "Space") { e.preventDefault(); paused = !paused; }
-      else if (e.key === "r" || e.key === "R") { index = 0; }
-      else if (e.key === "s" || e.key === "S") { startRecording(); }
+    // Touch / click controls for phones & tablets
+    canvas.addEventListener("pointerup", e => {
+      if (e.button && e.button !== 0) return;
+      const now = performance.now();
+      if (now - lastTap < 300) {
+        index = 0;
+        paused = false;
+        flashStatus("Replaying...", 1000);
+      } else {
+        paused = !paused;
+        setStatus(paused ? (isTouch ? "Paused (tap to resume)" : "Paused") : readyHint);
+      }
+      lastTap = now;
     });
 
-    renderNext();
+    // Keyboard controls for desktop
+    window.addEventListener("keydown", e => {
+      if (e.code === "Space") {
+        e.preventDefault();
+        paused = !paused;
+        setStatus(paused ? "Paused" : readyHint);
+      } else if (e.key === "r" || e.key === "R") {
+        index = 0;
+        paused = false;
+        flashStatus("Replaying...", 1000);
+      } else if (e.key === "s" || e.key === "S") {
+        startRecording();
+      }
+    });
+
+    // Pause frame decoding when switching apps/tabs to save phone battery
+    document.addEventListener("visibilitychange", () => {
+      tabHidden = document.hidden;
+    });
+
+    if (!renderInParallel()) renderHere();
     requestAnimationFrame(tick);
   }
 
-  window.addEventListener("DOMContentLoaded", main);
+  function work() {
+    let painter = null;
+    self.onmessage = async e => {
+      const { frame, width, height, fps, charScale, frameMime, frameQuality } = e.data;
+      try {
+        painter = painter || new Painter(width, height, charScale);
+        const rendered = painter.draw(frame / fps);
+        const blob = await rendered.convertToBlob({ type: frameMime, quality: frameQuality });
+        self.postMessage({ frame, blob });
+      } catch (err) {
+        self.postMessage({ error: String(err) });
+      }
+    };
+  }
+
+  if (IN_WORKER) work();
+  else window.addEventListener("DOMContentLoaded", main);
 })();
