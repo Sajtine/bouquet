@@ -1,18 +1,16 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-  <meta name="theme-color" content="#000000" />
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#000000">
   <title>Tulip and Lily Bouquet</title>
-  <link rel="stylesheet" href="style.css" />
+  <link rel="stylesheet" href="style.css">
 </head>
 <body>
-  <div id="progress"></div>
-  <div id="status">Preparing...</div>
-  <main class="stage">
-    <canvas id="canvas"></canvas>
-  </main>
-  <script src="daisy_bouquet.js"></script>
+  <video id="bouquet" src="bouquet.mp4?v=2" muted playsinline preload="auto"></video>
+  <canvas id="box" aria-label="Gift box. Tap to open." role="button" tabindex="0"></canvas>
+  <div id="hint">Tap the box to open ♡</div>
+  <script src="script.js"></script>
 </body>
 </html>

@@ -1,76 +1,45 @@
-* {
-  box-sizing: border-box;
-  margin: 0;
-  padding: 0;
-}
-
 html,
 body {
-  width: 100%;
+  margin: 0;
   height: 100%;
-  height: 100dvh;
   background: #000;
-  color: #887a64;
-  font-family: Consolas, "JetBrains Mono", "Courier New", "DejaVu Sans Mono", Menlo, monospace;
   overflow: hidden;
-  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
   user-select: none;
+  -webkit-user-select: none;
+  -webkit-tap-highlight-color: transparent;
 }
 
-.stage {
+/* bouquet video and gift box both fill the screen */
+video,
+canvas {
   position: fixed;
   inset: 0;
-  container-type: size;
-  display: grid;
-  place-items: center;
-  padding:
-    env(safe-area-inset-top)
-    env(safe-area-inset-right)
-    env(safe-area-inset-bottom)
-    env(safe-area-inset-left);
+  width: 100%;
+  height: 100%;
 }
 
-#canvas {
-  display: block;
-  background: #000;
-  /* Fallback for older browsers */
-  width: min(100vw, calc(100vh * 9 / 16));
-  height: min(100vh, calc(100vw * 16 / 9));
-  /* Exact safe-area fit for modern phones, tablets, and desktops */
-  width: min(100cqw, calc(100cqh * 9 / 16));
-  height: min(100cqh, calc(100cqw * 16 / 9));
-  image-rendering: -webkit-optimize-contrast;
-  image-rendering: crisp-edges;
-  touch-action: manipulation;
+video {
+  object-fit: contain; /* never stretched or cropped */
+}
+
+canvas {
   cursor: pointer;
+  transition: opacity 0.9s;
 }
 
-#progress {
-  position: fixed;
-  top: env(safe-area-inset-top);
-  left: 0;
-  height: 3px;
-  width: 0%;
-  background: linear-gradient(90deg, #c61622, #e2a674, #fff0e6);
-  transition: width 80ms linear, opacity 350ms ease;
-  pointer-events: none;
-  z-index: 10;
-}
-
-#progress.hidden {
+canvas.gone {
   opacity: 0;
+  pointer-events: none;
 }
 
-#status {
+#hint {
   position: fixed;
-  top: calc(10px + env(safe-area-inset-top));
-  right: calc(14px + env(safe-area-inset-right));
-  font-size: clamp(11px, 2.6vmin, 13px);
-  color: #887a64;
-  background: rgba(0, 0, 0, 0.55);
-  padding: 4px 10px;
-  border-radius: 999px;
-  backdrop-filter: blur(4px);
+  left: 0;
+  right: 0;
+  bottom: calc(24px + env(safe-area-inset-bottom));
+  text-align: center;
+  font: 15px monospace;
+  color: #e2c9b0;
   pointer-events: none;
-  z-index: 10;
 }
